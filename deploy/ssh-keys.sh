@@ -25,7 +25,7 @@ main() {
     added=$((added + 1))
   done <<<"$keys"
   local ip
-  ip=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+  ip=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' || true)
   echo "Додано ключів: $added. Тепер з Mac у Терміналі: ssh root@${ip:-<IP сервера>}"
 }
 
