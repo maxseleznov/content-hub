@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One-time setup of the content hub on a server (Ubuntu), run as root:
-#   bash setup.sh   (the repository is private, so the file is pasted onto the server first)
+#   curl -fsSL https://raw.githubusercontent.com/maxseleznov/content-hub/main/deploy/setup.sh -o setup.sh && bash setup.sh
 #
 # What it does, in order (safe to run again: every step skips what is already done):
 #   1. installs Docker, git and sqlite3 if they are missing;
@@ -34,7 +34,7 @@ main() {
     apt-get install -y -q docker-compose-v2 || apt-get install -y -q docker-compose-plugin
   fi
   command -v git >/dev/null && command -v sqlite3 >/dev/null && command -v openssl >/dev/null \
-    || apt-get install -y -q git sqlite3 openssl
+    || { apt-get update -q && apt-get install -y -q git sqlite3 openssl curl; }
   systemctl enable --now docker >/dev/null
 
   say "2/6 Доступ до коду (лише читання)"
