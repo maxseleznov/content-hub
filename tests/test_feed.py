@@ -87,7 +87,34 @@ def test_a_broken_source_does_not_stop_the_others(db):
     _, failed = check(feed, fetch)
     assert failed == ['Верховна Рада']
     rada = next(s for s in feed.sources() if 'rada' in s.url)
-    assert 'TimeoutError' in rada.last_error
+    assert 'не відповів вчасно' in rada.last_error and 'Google' in rada.last_error
+
+
+def test_a_site_that_refuses_the_server_is_read_through_google_news(db):
+    import httpx
+    _, feed = db
+    calls = []
+    GOOGLE = RSS.replace('https://sud.ua/a/1', 'https://news.google.com/rss/articles/x')
+
+    def fetch(url):
+        calls.append(url)
+        if 'minjust.gov.ua/news' in url:
+            raise httpx.HTTPStatusError('403', request=httpx.Request('GET', url), response=httpx.Response(403))
+        if 'news.google.com' in url:
+            assert 'site%3Aminjust.gov.ua' in url and 'hl=uk' in url
+            return GOOGLE
+        return '<a href="/z">Будь-яка новина про розлучення онлайн</a>'
+
+    _, failed = check(feed, fetch)
+    assert failed == []
+    minjust = feed.sources()[0]
+    assert minjust.via == 'Google Новини' and minjust.last_error == ''
+    assert 'через Google Новини' in replies.sources(feed)
+    RSS2 = GOOGLE.replace('<item>', '<item><title>Новий порядок розірвання шлюбу - Мінʼюст</title>'
+                                 '<link>https://news.google.com/rss/articles/y</link></item><item>', 1)
+    found, _ = check(feed, lambda url: (_ for _ in ()).throw(TimeoutError()) if 'minjust.gov.ua/news' in url
+                     else RSS2 if 'news.google.com' in url and 'minjust' in url else '')
+    assert [n.title for n in found] == ['Новий порядок розірвання шлюбу']
 
 
 def test_add_source_validates_and_reactivates(db):

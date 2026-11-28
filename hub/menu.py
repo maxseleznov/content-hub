@@ -72,8 +72,9 @@ def settings(channel: str | None, feed) -> tuple[str, list[list[tuple[str, str]]
 def sources(feed) -> tuple[str, list[list[tuple[str, str]]]]:
     lines, rows = [], []
     for s in feed.sources():
-        state = 'вимкнено' if not s.active else (f'помилка: {s.last_error[:60]}' if s.last_error
-                                                 else f'перевірено {when(s.last_checked) if s.last_checked else "ще ні"}')
+        via = f' (сайт не пускає сервер, читаю через {s.via})' if s.via else ''
+        state = 'вимкнено' if not s.active else (f'помилка: {s.last_error[:120]}' if s.last_error
+                                                 else f'перевірено {when(s.last_checked) if s.last_checked else "ще ні"}{via}')
         lines.append(f'№{s.id} {s.name} — {state}\n{s.url}')
         rows.append([(f'Вимкнути №{s.id} {s.name}'[:40], f'm:off{s.id}') if s.active
                      else (f'Увімкнути №{s.id} {s.name}'[:40], f'm:on{s.id}')])

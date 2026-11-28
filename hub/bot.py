@@ -218,11 +218,11 @@ def build(token: str, store: Store, owners: set[int], feed: Feed | None = None,
 
     async def run_report(update: Update) -> None:
         from .feed import check
-        from .worker import USER_AGENT, fetcher
+        from .worker import HEADERS, fetcher
         await reply(update, 'Перевіряю джерела, це до хвилини…')
 
         def build_report() -> str:
-            with httpx.Client(timeout=30, follow_redirects=True, headers={'User-Agent': USER_AGENT}) as client:
+            with httpx.Client(timeout=30, follow_redirects=True, headers=HEADERS) as client:
                 _, failed = check(feed, fetcher(client))
             news = feed.unreported()
             text = report.morning(store, news, failed, today=datetime.now(timezone.utc))

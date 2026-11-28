@@ -89,8 +89,9 @@ def _when_or(value: str | None, fallback: str) -> str:
 def sources(feed) -> str:
     rows = []
     for s in feed.sources():
-        state = 'вимкнено' if not s.active else (f'помилка: {s.last_error[:60]}' if s.last_error
-                                                 else f'перевірено {_when_or(s.last_checked, "ще ні")}')
+        via = f' (сайт не пускає сервер, читаю через {s.via})' if s.via else ''
+        state = 'вимкнено' if not s.active else (f'помилка: {s.last_error[:120]}' if s.last_error
+                                                 else f'перевірено {_when_or(s.last_checked, "ще ні")}{via}')
         rows.append(f'№{s.id} {s.name}\n{s.url}\n{state}')
     words = ', '.join(feed.keywords()) or 'немає'
     return ('\n\n'.join(rows) or 'Джерел немає.') + (

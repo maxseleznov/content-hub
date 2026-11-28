@@ -110,7 +110,7 @@ def make_server(store: Store, *, host: str = '127.0.0.1', port: int = 8765,
         """The sources Max watches (with the last check and error) and the keywords titles are matched by."""
         return {
             'sources': [{'id': s.id, 'name': s.name, 'url': s.url, 'active': s.active,
-                         'last_checked': s.last_checked, 'last_error': s.last_error} for s in feed.sources()],
+                         'last_checked': s.last_checked, 'last_error': s.last_error, 'via': s.via} for s in feed.sources()],
             'keywords': feed.keywords(),
         }
 

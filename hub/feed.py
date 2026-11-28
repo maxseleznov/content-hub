@@ -5,6 +5,9 @@ compared with the links seen before; a new link whose title holds one of the key
 news item. The first check of a source only remembers its links, so an old page doesn't flood the
 report. The list of sources and keywords lives in the database on the server, not in the code:
 the owner changes it through the bot or through Claude.
+
+Some sites (Мін'юст among them) don't let in a server from abroad. Then the news of that site
+is read from Google News (a feed of its pages Google found), and the source says so.
 """
 
 from __future__ import annotations
@@ -16,7 +19,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urldefrag, urljoin, urlparse
+from urllib.parse import quote, urldefrag, urljoin, urlparse
 
 from .store import now
 
@@ -73,6 +76,7 @@ class Source:
     active: bool
     last_checked: str | None
     last_error: str
+    via: str = ''
 
 
 @dataclass(frozen=True)
@@ -184,6 +188,9 @@ class Feed:
             self._db.execute('PRAGMA journal_mode = WAL')
             self._db.execute('PRAGMA busy_timeout = 5000')
             self._db.executescript(_SCHEMA)
+            columns = {r['name'] for r in self._db.execute('PRAGMA table_info(sources)')}
+            if 'via' not in columns:  # databases made before the Google News fallback
+                self._db.execute("ALTER TABLE sources ADD COLUMN via TEXT NOT NULL DEFAULT ''")
             first = self._db.execute("SELECT value FROM meta WHERE key = 'seeded'").fetchone() is None
             if first:
                 stamp = now()
@@ -213,7 +220,8 @@ class Feed:
         sql = 'SELECT * FROM sources' + (' WHERE active = 1' if active_only else '') + ' ORDER BY id'
         with self._lock:
             rows = self._db.execute(sql).fetchall()
-        return [Source(r['id'], r['url'], r['name'], bool(r['active']), r['last_checked'], r['last_error']) for r in rows]
+        return [Source(r['id'], r['url'], r['name'], bool(r['active']), r['last_checked'], r['last_error'], r['via'])
+                for r in rows]
 
     def add_source(self, url: str, name: str = '') -> Source:
         url = url.strip()
@@ -225,7 +233,7 @@ class Feed:
             self._db.execute('INSERT INTO sources (url, name, added_at) VALUES (?, ?, ?) '
                              'ON CONFLICT (url) DO UPDATE SET active = 1, name = excluded.name', (url, name, now()))
             row = self._db.execute('SELECT * FROM sources WHERE url = ?', (url,)).fetchone()
-        return Source(row['id'], row['url'], row['name'], True, row['last_checked'], row['last_error'])
+        return Source(row['id'], row['url'], row['name'], True, row['last_checked'], row['last_error'], row['via'])
 
     def set_active(self, source_id: int, active: bool) -> Source:
         with self._lock:
@@ -250,12 +258,14 @@ class Feed:
             return self._db.execute('DELETE FROM keywords WHERE word = ?', (word.strip().lower(),)).rowcount > 0
 
     # checking
-    def record(self, source: Source, links: list[tuple[str, str]], words: list[str]) -> list[NewsItem]:
+    def record(self, source: Source, links: list[tuple[str, str]], words: list[str], via: str = '') -> list[NewsItem]:
         """Remember the links of one check; the new ones that match the keywords become news."""
         stamp = now()
         found: list[NewsItem] = []
         with self._lock:
             first = self._db.execute('SELECT 1 FROM seen_links WHERE source_id = ? LIMIT 1', (source.id,)).fetchone() is None
+            # the links of a site and of its Google News feed differ: after a switch, only remember again
+            first = first or source.via != via
             for url, title in links:
                 new = self._db.execute('INSERT OR IGNORE INTO seen_links (source_id, url) VALUES (?, ?)',
                                        (source.id, url)).rowcount
@@ -264,12 +274,13 @@ class Feed:
                                            (source.id, url, title, stamp))
                     if cur.rowcount:
                         found.append(NewsItem(cur.lastrowid, source.name, url, title, stamp))
-            self._db.execute("UPDATE sources SET last_checked = ?, last_error = '' WHERE id = ?", (stamp, source.id))
+            self._db.execute("UPDATE sources SET last_checked = ?, last_error = '', via = ? WHERE id = ?",
+                             (stamp, via, source.id))
         return found
 
     def record_error(self, source: Source, error: str) -> None:
         with self._lock:
-            self._db.execute('UPDATE sources SET last_checked = ?, last_error = ? WHERE id = ?',
+            self._db.execute("UPDATE sources SET last_checked = ?, last_error = ?, via = '' WHERE id = ?",
                              (now(), error[:200], source.id))
 
     # news
@@ -298,10 +309,43 @@ class Feed:
         return self._news(('WHERE ' + ' AND '.join(where)) if where else '', tuple(args), limit)
 
 
+GOOGLE_NEWS = 'Google Новини'
+
+
+def google_news_url(page_url: str) -> str:
+    """A Google News feed of what Google found on the site of a page, in Ukrainian, for Ukraine."""
+    host = urlparse(page_url).netloc.removeprefix('www.')
+    return f'https://news.google.com/rss/search?q={quote("site:" + host)}&hl=uk&gl=UA&ceid=UA:uk'
+
+
+def _without_publisher(links: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Google News titles end with « - <site name>»; the name says nothing new."""
+    return [(url, title.rsplit(' - ', 1)[0] if ' - ' in title else title) for url, title in links]
+
+
+def friendly(error: Exception) -> str:
+    """Why a site could not be read, in plain words and without long addresses."""
+    response = getattr(error, 'response', None)
+    code = getattr(response, 'status_code', None)
+    if code in (401, 403, 451):
+        return f'сайт не пускає сервер ({code})'
+    if code == 429:
+        return 'сайт просить звертатися рідше (429)'
+    if code:
+        return f'сайт відповів {code}'
+    name = type(error).__name__
+    if 'Timeout' in name:
+        return 'сайт не відповів вчасно'
+    if 'Connect' in name:
+        return "не вдалося з'єднатися"
+    return f'{name}: {str(error)[:80]}'
+
+
 def check(feed: Feed, fetch) -> tuple[list[NewsItem], list[str]]:
     """Check every active source. fetch(url) returns the page text or raises.
 
-    Returns the news found and the names of the sources that could not be read.
+    A site that can't be read is tried once more through Google News. Returns the news found and
+    the names of the sources that could be read neither way.
     """
     words = feed.keywords()
     found, failed = [], []
@@ -309,7 +353,13 @@ def check(feed: Feed, fetch) -> tuple[list[NewsItem], list[str]]:
         try:
             text = fetch(source.url)
             found += feed.record(source, links_of(source.url, text), words)
+            continue
         except Exception as error:  # a broken site must not stop the others
-            feed.record_error(source, f'{type(error).__name__}: {error}')
+            reason = friendly(error)
+        try:
+            text = fetch(google_news_url(source.url))
+            found += feed.record(source, _without_publisher(links_of(source.url, text)), words, via=GOOGLE_NEWS)
+        except Exception as error:
+            feed.record_error(source, f'{reason}; через Google Новини теж ні: {friendly(error)}')
             failed.append(source.name)
     return found, failed
