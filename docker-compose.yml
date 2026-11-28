@@ -4,8 +4,9 @@
 # only on 127.0.0.1 of this server, for the Cloudflare tunnel.
 
 x-common: &common
+  # each service builds its own image from the same layers: one shared name made two
+  # parallel builds collide («already exists»)
   build: .
-  image: content-hub:local
   restart: unless-stopped
   env_file: .env
   environment:
