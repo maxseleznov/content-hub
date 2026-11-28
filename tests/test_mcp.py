@@ -57,7 +57,8 @@ def test_bearer_token_lists_tools_and_searches(server):
     base, _ = server
     tools, result = asyncio.run(call(f'{base}/mcp', {'Authorization': f'Bearer {TOKEN}'},
                                      'search_ideas', {'query': 'аліментів'}))
-    assert tools == {'search_ideas', 'recent_ideas', 'get_idea', 'add_idea', 'update_idea'}
+    assert tools == {'search_ideas', 'recent_ideas', 'get_idea', 'add_idea', 'update_idea',
+                     'search_news', 'list_sources', 'add_source'}
     assert not result.isError
     assert 'військового' in result.content[0].text
 

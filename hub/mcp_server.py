@@ -20,6 +20,7 @@ import sys
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 
+from .feed import Feed
 from .store import STATUSES, Store
 
 log = logging.getLogger('hub.mcp')
@@ -29,12 +30,15 @@ INSTRUCTIONS = (
     'his legal services and other plans. Search matches word beginnings, so Ukrainian word endings '
     'mostly do not matter; for a broad question try a few short searches with different words. '
     'Times are UTC ISO 8601; Max lives in Kyiv. Statuses: ' + ', '.join(STATUSES) + '. '
-    'Change an idea only when Max asks for it.'
+    'Change an idea only when Max asks for it. '
+    'News: links found on the sources Max watches (official sites, court practice) whose titles hold '
+    'his keywords; the morning report of his bot shows them too.'
 )
 
 
 def make_server(store: Store, *, host: str = '127.0.0.1', port: int = 8765,
-                public_hosts: list[str] | None = None) -> FastMCP:
+                public_hosts: list[str] | None = None, feed: Feed | None = None) -> FastMCP:
+    feed = feed or Feed(store.path)
     # No Host/Origin allow-list: it refused Claude's own connector (Origin https://claude.ai). The
     # secret in TokenGate is what guards the door, and a DNS-rebinding page can't learn the secret.
     server = FastMCP(
@@ -86,6 +90,29 @@ def make_server(store: Store, *, host: str = '127.0.0.1', port: int = 8765,
         """
         return store.update(idea_id, status=status or None, note=note,
                             add_tags=add_tags or [], remove_tags=remove_tags or []).as_dict()
+
+    @server.tool()
+    def search_news(query: str = '', since: str = '', limit: int = 20) -> list[dict]:
+        """News found on the watched sources, newest first: title, link, source, when found (UTC).
+
+        query: words that must all occur in the title (parts of words match); since: ISO date.
+        """
+        return [n.as_dict() for n in feed.search(query, since=since or None, limit=limit)]
+
+    @server.tool()
+    def list_sources() -> dict:
+        """The sources Max watches (with the last check and error) and the keywords titles are matched by."""
+        return {
+            'sources': [{'id': s.id, 'name': s.name, 'url': s.url, 'active': s.active,
+                         'last_checked': s.last_checked, 'last_error': s.last_error} for s in feed.sources()],
+            'keywords': feed.keywords(),
+        }
+
+    @server.tool()
+    def add_source(url: str, name: str = '') -> dict:
+        """Start watching a news page or an RSS feed (only when Max asks). The first check only remembers its links."""
+        s = feed.add_source(url, name)
+        return {'id': s.id, 'name': s.name, 'url': s.url}
 
     return server
 

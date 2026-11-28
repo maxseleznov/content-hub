@@ -9,13 +9,16 @@ Settings (environment): TELEGRAM_BOT_TOKEN, OWNER_CHAT_IDS (comma-separated), DB
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
+from datetime import datetime, timezone
 
 from telegram import BotCommand, Update
 from telegram.ext import Application, ApplicationBuilder, CommandHandler, ContextTypes, MessageHandler, filters
 
-from . import replies
+from . import replies, report
+from .feed import Feed
 from .store import Store
 
 log = logging.getLogger('hub.bot')
@@ -29,7 +32,8 @@ def owner_chats() -> set[int]:
     return chats
 
 
-def build(token: str, store: Store, owners: set[int]) -> Application:
+def build(token: str, store: Store, owners: set[int], feed: Feed | None = None) -> Application:
+    feed = feed or Feed(store.path)
     only_owner = filters.Chat(chat_id=list(owners))
     app = ApplicationBuilder().token(token).build()
 
@@ -67,6 +71,29 @@ def build(token: str, store: Store, owners: set[int]) -> Application:
             log.info('idea %s edited', idea.id)
             await message.reply_text(replies.updated(idea))
 
+    def simple(answer):
+        async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+            await reply(update, answer(feed, ' '.join(context.args)))
+        return handle
+
+    async def on_report(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        from .worker import USER_AGENT, fetcher
+        import httpx
+        await reply(update, 'Перевіряю джерела, це до хвилини…')
+
+        def build_report() -> str:
+            from .feed import check
+            with httpx.Client(timeout=30, follow_redirects=True, headers={'User-Agent': USER_AGENT}) as client:
+                _, failed = check(feed, fetcher(client))
+            news = feed.unreported()
+            text = report.morning(store, news, failed, today=datetime.now(timezone.utc))
+            feed.mark_reported([n.id for n in news])
+            return text
+
+        text = await asyncio.to_thread(build_report)
+        for part in report.split(text):
+            await reply(update, part)
+
     async def on_other(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await reply(update, 'Поки зберігаю лише текст. Голосове можна надиктувати мікрофоном на клавіатурі.')
 
@@ -75,6 +102,11 @@ def build(token: str, store: Store, owners: set[int]) -> Application:
     app.add_handler(CommandHandler('find', on_find, filters=only_owner))
     for command in replies.STATUS_COMMANDS:
         app.add_handler(CommandHandler(command, status_handler(command), filters=only_owner))
+    for command, answer in {'sources': lambda f, a: replies.sources(f), 'addsource': replies.add_source,
+                            'delsource': replies.disable_source, 'news': replies.news,
+                            'addword': replies.add_word, 'delword': replies.remove_word}.items():
+        app.add_handler(CommandHandler(command, simple(answer), filters=only_owner))
+    app.add_handler(CommandHandler('report', on_report, filters=only_owner))
     app.add_handler(MessageHandler(
         only_owner & filters.UpdateType.MESSAGE & (filters.TEXT | filters.CAPTION) & ~filters.COMMAND, on_idea))
     app.add_handler(MessageHandler(
@@ -88,6 +120,9 @@ def build(token: str, store: Store, owners: set[int]) -> Application:
             BotCommand('work', 'Ідея в роботі'),
             BotCommand('done', 'Ідею зроблено'),
             BotCommand('later', 'Відкласти ідею'),
+            BotCommand('news', 'Нове в джерелах'),
+            BotCommand('report', 'Ранковий звіт зараз'),
+            BotCommand('sources', 'Джерела й ключові слова'),
             BotCommand('help', 'Як користуватися'),
         ])
 

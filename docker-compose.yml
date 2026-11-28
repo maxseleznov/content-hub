@@ -1,4 +1,5 @@
-# Two programs from one image, sharing the ideas database in ./data.
+# Three programs from one code base, sharing the database in ./data: the bot, the worker
+# (sources and the morning report) and Claude's access.
 # Secrets come from .env next to this file (written once by deploy/setup.sh, readable by root only).
 # Nothing listens on the internet: the bot asks Telegram itself, and Claude's door (MCP) is open
 # only on 127.0.0.1 of this server, for the Cloudflare tunnel.
@@ -30,6 +31,10 @@ services:
   bot:
     <<: *common
     command: ["python", "-m", "hub.bot"]
+
+  worker:
+    <<: *common
+    command: ["python", "-m", "hub.worker"]
 
   mcp:
     <<: *common
