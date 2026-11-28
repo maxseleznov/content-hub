@@ -65,7 +65,7 @@ def test_plan_buttons_and_planning(posts):
     post = posts.create('Текст')
     _, view, _, _ = act(posts, f'p{post.id}:plan', now_utc=NOW)
     labels = [t for row in buttons(post, 'plan', now_utc=NOW) for t, _ in row]
-    assert labels == ['Сьогодні 18:00', 'Завтра 09:00', 'Завтра 13:00', 'Завтра 18:00', 'Назад']
+    assert labels == ['Сьогодні 18:00', 'Завтра 09:00', 'Завтра 13:00', 'Завтра 18:00', 'Інший час', 'Назад']
     post, _, notice, _ = act(posts, f'p{post.id}:at202611290900', now_utc=NOW)
     assert post.status == P.SCHEDULED and post.scheduled_at == '2026-11-29T07:00:00+00:00'
     assert 'Заплановано' in notice

@@ -52,10 +52,7 @@ def _header(post: Post, posts: Posts, view: str) -> str:
     if view == 'confirm':
         lines.append(f'Опублікувати зараз: {where(post, posts)}?')
     elif view == 'plan':
-        lines.append(f'Коли опублікувати? Або напишіть: /plan {post.id} 29.11 10:00')
-    elif view == 'edit':
-        lines.append(f'Щоб змінити текст, надішліть: /edit {post.id} новий текст'
-                     + (' (або відредагуйте своє повідомлення з /post)' if post.source == 'telegram' else ''))
+        lines.append('Коли опублікувати? Виберіть час (київський) або «Інший час».')
     return '\n'.join(lines)
 
 
@@ -91,7 +88,7 @@ def buttons(post: Post, view: str = 'main', *, now_utc: datetime) -> list[list[t
         return [[b('Так, опублікувати зараз', 'yes')], [b('Назад', 'back')]]
     if view == 'plan':
         times = [b(_at_label(o, now_utc), 'at' + o.strftime('%Y%m%d%H%M')) for o in plan_options(now_utc)]
-        return [times[i:i + 2] for i in range(0, len(times), 2)] + [[b('Назад', 'back')]]
+        return [times[i:i + 2] for i in range(0, len(times), 2)] + [[b('Інший час', 'other'), b('Назад', 'back')]]
     if post.status == P.SCHEDULED:
         return [[b('Опублікувати зараз', 'pub'), b('Скасувати план', 'unplan')], [b('Правити', 'edit')]]
     if post.status == P.FAILED:
@@ -115,7 +112,10 @@ _DATA = re.compile(r'^p(\d+):(\w+)$')
 
 
 def act(posts: Posts, data: str, *, now_utc: datetime) -> tuple[Post | None, str, str, bool]:
-    """Apply a pressed button. Returns (post, view to show, short notice, publish now?)."""
+    """Apply a pressed button. Returns (post, view to show, short notice, publish now?).
+
+    The views «edit» and «other» mean: the bot asks for a new text or a time by hand.
+    """
     m = _DATA.match(data)
     if not m:
         return None, 'main', '', False
@@ -130,7 +130,9 @@ def act(posts: Posts, data: str, *, now_utc: datetime) -> tuple[Post | None, str
             return post, 'confirm', '', False
         if action == 'yes':
             return post, 'main', '', True
-        if action in ('plan', 'edit'):
+        if action in ('plan', 'edit', 'other'):
+            if action == 'other' and not post.channels:
+                return post, 'main', 'Спершу виберіть, куди публікувати', False
             return post, action, '', False
         if action == 'back':
             return post, 'main', '', False

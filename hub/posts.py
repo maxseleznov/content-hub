@@ -125,6 +125,21 @@ class Posts:
             self._db.execute('INSERT INTO settings (key, value) VALUES (?, ?) '
                              'ON CONFLICT (key) DO UPDATE SET value = excluded.value', (key, value))
 
+    # what the bot waits for from a chat after a button («send the text of the post»), so it lasts a restart
+    def waiting(self, chat: int) -> tuple[str, int | None] | None:
+        value = self.setting(f'waiting:{chat}')
+        if not value:
+            return None
+        kind, _, ref = value.partition(':')
+        return kind, int(ref) if ref else None
+
+    def wait_for(self, chat: int, kind: str, ref: int | None = None) -> None:
+        self.set_setting(f'waiting:{chat}', f'{kind}:{ref if ref is not None else ""}')
+
+    def stop_waiting(self, chat: int) -> None:
+        with self._lock:
+            self._db.execute('DELETE FROM settings WHERE key = ?', (f'waiting:{chat}',))
+
     def telegram_channel(self) -> str | None:
         return self.setting('telegram_channel')
 

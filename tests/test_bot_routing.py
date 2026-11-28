@@ -99,3 +99,17 @@ def button(app, chat, data='p1:pub'):
 def test_buttons_go_to_the_button_handler(app):
     assert taken_by(app, button(app, OWNER)) == 'on_button'
     assert taken_by(app, button(app, OWNER, data='other')) is None
+
+
+@pytest.mark.parametrize('data,handler', [
+    ('p1:pub', 'on_button'), ('c3:open', 'on_open_card'), ('i2:work', 'on_idea_button'),
+    ('m:allposts', 'on_all_posts'), ('m:sources', 'on_menu_button'),
+])
+def test_every_button_has_its_handler(app, data, handler):
+    assert taken_by(app, button(app, OWNER, data=data)) == handler
+
+
+def test_panel_buttons_are_not_ideas(app):
+    from hub import menu
+    for text in menu.PANEL_TEXTS:
+        assert taken_by(app, update(app, OWNER, text=text)) == 'on_panel'
