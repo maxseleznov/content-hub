@@ -6,7 +6,8 @@ set -euo pipefail
 
 main() {
   local base=/opt/content-hub app=/opt/content-hub/app
-  export GIT_SSH_COMMAND="ssh -i $base/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+  # a private repository is read with the deploy key; a public one needs none
+  [ -f "$base/deploy_key" ] && export GIT_SSH_COMMAND="ssh -i $base/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
   cd "$app"
   git fetch -q origin main
   local now new

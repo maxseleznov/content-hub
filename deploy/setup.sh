@@ -4,7 +4,8 @@
 #
 # What it does, in order (safe to run again: every step skips what is already done):
 #   1. installs Docker, git and sqlite3 if they are missing;
-#   2. makes a read-only deploy key and waits until it is added to the GitHub repository;
+#   2. a public repository is read as it is; a private one gets a read-only deploy key, and the
+#      script waits until it is added to the repository;
 #   3. downloads the code to /opt/content-hub/app;
 #   4. asks for the bot token and the owner's chat (typed here, never sent anywhere else),
 #      makes a random secret for Claude's access and writes them to .env, readable by root only;
@@ -12,11 +13,11 @@
 #   6. turns on the automatic update from GitHub (every 2 minutes) and the daily backup.
 set -euo pipefail
 
-REPO="git@github.com:maxseleznov/content-hub.git"
+PUBLIC_REPO="https://github.com/maxseleznov/content-hub.git"
+PRIVATE_REPO="git@github.com:maxseleznov/content-hub.git"
 BASE=/opt/content-hub
 APP="$BASE/app"
 KEY="$BASE/deploy_key"
-DEFAULT_CHAT=439959179
 
 say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 
@@ -36,26 +37,30 @@ main() {
     || apt-get install -y -q git sqlite3 openssl
   systemctl enable --now docker >/dev/null
 
-  say "2/6 Ключ доступу до коду (лише читання)"
+  say "2/6 Доступ до коду (лише читання)"
   mkdir -p "$BASE" && chmod 700 "$BASE"
-  [ -f "$KEY" ] || ssh-keygen -q -t ed25519 -N '' -C "content-hub-deploy@$(hostname)" -f "$KEY"
-  export GIT_SSH_COMMAND="ssh -i $KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
-  if ! git ls-remote "$REPO" >/dev/null 2>&1; then
-    echo "Додайте цей ключ у GitHub: репозиторій content-hub → Settings → Deploy keys → Add deploy key"
-    echo "(галочку «Allow write access» НЕ ставити). Або надішліть цей рядок Claude, він додасть сам:"
-    echo
-    cat "$KEY.pub"
-    until git ls-remote "$REPO" >/dev/null 2>&1; do
-      read -r -u 3 -p $'\nКоли ключ додано, натисніть Enter… '
-    done
+  local repo="$PUBLIC_REPO"
+  if ! GIT_TERMINAL_PROMPT=0 git ls-remote "$repo" >/dev/null 2>&1; then
+    repo="$PRIVATE_REPO"
+    [ -f "$KEY" ] || ssh-keygen -q -t ed25519 -N '' -C "content-hub-deploy@$(hostname)" -f "$KEY"
+    export GIT_SSH_COMMAND="ssh -i $KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+    if ! git ls-remote "$repo" >/dev/null 2>&1; then
+      echo "Додайте цей ключ у GitHub: репозиторій content-hub → Settings → Deploy keys → Add deploy key"
+      echo "(галочку «Allow write access» НЕ ставити). Або надішліть цей рядок Claude, він додасть сам:"
+      echo
+      cat "$KEY.pub"
+      until git ls-remote "$repo" >/dev/null 2>&1; do
+        read -r -u 3 -p $'\nКоли ключ додано, натисніть Enter… '
+      done
+    fi
   fi
-  echo "GitHub бачить ключ."
+  echo "Код доступний."
 
   say "3/6 Код"
   if [ -d "$APP/.git" ]; then
     git -C "$APP" pull -q --ff-only
   else
-    git clone -q "$REPO" "$APP"
+    git clone -q "$repo" "$APP"
   fi
 
   say "4/6 Налаштування"
@@ -65,8 +70,8 @@ main() {
     local bot chat host token
     read -r -s -u 3 -p "Токен бота від @BotFather (під час введення не видно): " bot; echo
     [ -n "$bot" ] || { echo "Без токена бот не запуститься."; exit 1; }
-    read -r -u 3 -p "Номер вашого чату в Telegram [$DEFAULT_CHAT]: " chat
-    chat="${chat:-$DEFAULT_CHAT}"
+    read -r -u 3 -p "Номер вашого чату в Telegram (Claude його підкаже): " chat
+    [[ "$chat" =~ ^-?[0-9]+$ ]] || { echo "Номер чату — це лише цифри."; exit 1; }
     read -r -u 3 -p "Адреса для Claude, якщо вже є (наприклад ideas.example.com), або Enter: " host
     token="$(openssl rand -hex 24)"
     ( umask 077
