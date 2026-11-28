@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # One-time setup of the content hub on a server (Ubuntu), run as root:
-#   curl -fsSL https://raw.githubusercontent.com/maxseleznov/content-hub/main/deploy/setup.sh -o setup.sh && bash setup.sh
+#   curl -fsSL raw.githubusercontent.com/maxseleznov/content-hub/main/deploy/setup.sh -o setup.sh; bash setup.sh
+#   (no Shift symbols in it: the browser console of Hetzner may garble them)
 #
 # What it does, in order (safe to run again: every step skips what is already done):
 #   1. installs Docker, git and sqlite3 if they are missing;
@@ -20,6 +21,31 @@ APP="$BASE/app"
 KEY="$BASE/deploy_key"
 
 say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
+
+# Telegram knows the token: getMe answers ok only to a right one
+token_works() { curl -fsS --max-time 10 "https://api.telegram.org/bot$1/getMe" 2>/dev/null | grep -q '"ok":true'; }
+
+# The browser console of Hetzner may lose Shift on symbols: «:» arrives as «;» and «_» as «-».
+# The token is digits, a colon and letters, digits, «-» and «_», so a typed token is repaired by
+# trying «_» for each «-» until Telegram accepts one (at most 256 tries).
+repair_token() {
+  local typed="${1//;/:}"
+  token_works "$typed" && { echo "$typed"; return 0; }
+  local -a spots=()
+  local i
+  for ((i = 0; i < ${#typed}; i++)); do [ "${typed:i:1}" = "-" ] && spots+=("$i"); done
+  local n=${#spots[@]}
+  [ "$n" -gt 0 ] && [ "$n" -le 8 ] || return 1
+  local mask try j
+  for ((mask = 1; mask < (1 << n); mask++)); do
+    try="$typed"
+    for ((j = 0; j < n; j++)); do
+      (( mask & (1 << j) )) && try="${try:0:${spots[j]}}_${try:$((spots[j] + 1))}"
+    done
+    token_works "$try" && { echo "$try"; return 0; }
+  done
+  return 1
+}
 
 main() {
   [ "$(id -u)" = 0 ] || { echo "Запустіть від імені root (sudo -i)."; exit 1; }
@@ -68,8 +94,13 @@ main() {
     echo "Налаштування вже є ($APP/.env), не чіпаю."
   else
     local bot chat host token
-    read -r -s -u 3 -p "Токен бота від @BotFather (під час введення не видно): " bot; echo
-    [ -n "$bot" ] || { echo "Без токена бот не запуститься."; exit 1; }
+    local typed
+    while true; do
+      read -r -s -u 3 -p "Токен бота від @BotFather (під час введення не видно): " typed; echo
+      [ -n "$typed" ] || { echo "Без токена бот не запуститься."; continue; }
+      if bot="$(repair_token "$typed")"; then echo "Telegram прийняв токен."; break; fi
+      echo "Telegram не прийняв цей токен. Перевірте його в @BotFather і введіть ще раз."
+    done
     read -r -u 3 -p "Номер вашого чату в Telegram (Claude його підкаже): " chat
     [[ "$chat" =~ ^-?[0-9]+$ ]] || { echo "Номер чату — це лише цифри."; exit 1; }
     read -r -u 3 -p "Адреса для Claude, якщо вже є (наприклад ideas.example.com), або Enter: " host
