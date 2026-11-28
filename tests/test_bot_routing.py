@@ -75,3 +75,27 @@ def test_commands(app, text, handler):
 ])
 def test_strangers_get_nothing(app, kwargs):
     assert taken_by(app, update(app, STRANGER, **kwargs)) is None
+
+
+@pytest.mark.parametrize('text,handler', [
+    ('/post Текст допису', 'on_post'), ('/posts', 'on_posts'), ('/plan 1 завтра 9:00', 'on_plan'),
+    ('/edit 1 Новий', 'on_edit_post'), ('/channel @mseleznov', 'on_channel'), ('/card 1', 'on_card'),
+])
+def test_post_commands(app, text, handler):
+    assert taken_by(app, update(app, OWNER, text=text, entities=command(text))) == handler
+
+
+def test_edited_post_command_updates_the_draft_not_a_new_one(app):
+    text = '/post Виправлений текст'
+    assert taken_by(app, update(app, OWNER, text=text, entities=command(text), edited=True)) == 'on_edit'
+
+
+def button(app, chat, data='p1:pub'):
+    return Update.de_json({'update_id': 2, 'callback_query': {
+        'id': 'q', 'chat_instance': 'c', 'data': data, 'from': {'id': chat, 'is_bot': False, 'first_name': 'M'},
+        'message': {'message_id': 8, 'date': 0, 'chat': {'id': chat, 'type': 'private'}, 'text': 'картка'}}}, app.bot)
+
+
+def test_buttons_go_to_the_button_handler(app):
+    assert taken_by(app, button(app, OWNER)) == 'on_button'
+    assert taken_by(app, button(app, OWNER, data='other')) is None

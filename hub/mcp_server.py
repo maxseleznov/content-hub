@@ -21,6 +21,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 
 from .feed import Feed
+from .posts import Posts
 from .store import STATUSES, Store
 
 log = logging.getLogger('hub.mcp')
@@ -32,13 +33,18 @@ INSTRUCTIONS = (
     'Times are UTC ISO 8601; Max lives in Kyiv. Statuses: ' + ', '.join(STATUSES) + '. '
     'Change an idea only when Max asks for it. '
     'News: links found on the sources Max watches (official sites, court practice) whose titles hold '
-    'his keywords; the morning report of his bot shows them too.'
+    'his keywords; the morning report of his bot shows them too. '
+    'Posts: Claude may write a draft (draft_post) and change a draft, and Max sees it in his bot as a '
+    'card with buttons. Only Max publishes or plans a post, by pressing the buttons; there is no tool '
+    'for that, and a post never goes out without him. Write posts in Ukrainian, plain text.'
 )
 
 
 def make_server(store: Store, *, host: str = '127.0.0.1', port: int = 8765,
-                public_hosts: list[str] | None = None, feed: Feed | None = None) -> FastMCP:
+                public_hosts: list[str] | None = None, feed: Feed | None = None,
+                posts: Posts | None = None) -> FastMCP:
     feed = feed or Feed(store.path)
+    posts = posts or Posts(store.path)
     # No Host/Origin allow-list: it refused Claude's own connector (Origin https://claude.ai). The
     # secret in TokenGate is what guards the door, and a DNS-rebinding page can't learn the secret.
     server = FastMCP(
@@ -113,6 +119,41 @@ def make_server(store: Store, *, host: str = '127.0.0.1', port: int = 8765,
         """Start watching a news page or an RSS feed (only when Max asks). The first check only remembers its links."""
         s = feed.add_source(url, name)
         return {'id': s.id, 'name': s.name, 'url': s.url}
+
+    @server.tool()
+    def draft_post(text: str, channels: list[str] | None = None, idea_id: int | None = None,
+                   suggested_at: str = '') -> dict:
+        """Write a draft post for Max (only when he asks). It appears in his bot within a minute, as a card
+        with buttons to publish, plan, change or cancel it; nothing is published without his press.
+
+        text: the post exactly as it will go out, plain text, up to 3800 characters.
+        channels: where it should go; for now only telegram (Max's Telegram channel). Empty means all.
+        idea_id: the idea the post comes from. suggested_at: a time to offer him on the card
+        (ISO with zone, e.g. 2026-11-30T09:00:00+02:00); he still decides.
+        """
+        return posts.create(text, channels=channels or None, source='claude', idea_id=idea_id,
+                            suggested_at=suggested_at or None).as_dict()
+
+    @server.tool()
+    def update_draft(post_id: int, text: str = '', channels: list[str] | None = None, suggested_at: str = '') -> dict:
+        """Change a post not yet published (only when Max asks); his card in the bot is redrawn.
+        Empty arguments keep what is there."""
+        return posts.edit(post_id, text=text or None, channels=channels, suggested_at=suggested_at or None,
+                          by_claude=True).as_dict()
+
+    @server.tool()
+    def list_posts(status: str = '', limit: int = 20) -> list[dict]:
+        """Posts, newest first, with their links once published.
+        status: чернетка, заплановано, опубліковано, помилка or скасовано; empty lists all."""
+        return [p.as_dict() for p in posts.list((status,) if status else None, limit=limit)]
+
+    @server.tool()
+    def get_post(post_id: int) -> dict:
+        """One post by its number."""
+        post = posts.get(post_id)
+        if post is None:
+            raise ValueError(f'No post number {post_id}')
+        return post.as_dict()
 
     return server
 

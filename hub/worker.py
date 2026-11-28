@@ -1,4 +1,5 @@
-"""The background worker: checks the sources every few hours and sends the morning report.
+"""The background worker: checks the sources every few hours, sends the morning report,
+shows the owner the drafts Claude wrote and publishes the posts he planned, at their time.
 
 It sends through Telegram's plain HTTP API (no polling), so it runs beside the bot without
 getting in its way. Settings (environment): TELEGRAM_BOT_TOKEN, OWNER_CHAT_IDS, DB_PATH,
@@ -14,9 +15,10 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 
-from . import report
+from . import publishing, report
 from .bot import owner_chats
 from .feed import Feed, check
+from .posts import SCHEDULED, Posts
 from .replies import KYIV
 from .store import Store
 
@@ -54,8 +56,30 @@ def send(client: httpx.Client, token: str, chats: set[int], text: str) -> None:
                 log.warning('Telegram answered %s', r.status_code)
 
 
+def run_posts(posts: Posts, client, token: str, chats: set[int], *, now_utc: datetime) -> None:
+    """Publish what is due, then bring the cards in the owner's chat up to date."""
+    owner = min(chats)
+    for post in posts.due(now_utc.isoformat(timespec='seconds')):
+        done = publishing.publish(posts, post.id, client, token, from_states=(SCHEDULED,))
+        log.info('planned post %s: %s', post.id, done.status if done else '?')
+        if done and done.card_message:
+            publishing.send_card(posts, done, client, token, owner, now_utc=now_utc)
+        if done:
+            notice = (f'Опубліковано за планом №{done.id}:\n' + '\n'.join(done.links)) if done.links else \
+                     f'Не вийшло опублікувати за планом №{done.id}: {done.error}. Картка: /card {done.id}'
+            client.post(publishing.TELEGRAM.format(token=token, method='sendMessage'),
+                        json={'chat_id': owner, 'text': notice, 'disable_web_page_preview': True})
+    for post in posts.cards_to_send():
+        publishing.send_card(posts, post, client, token, owner, now_utc=now_utc)
+
+
 def run_once(store: Store, feed: Feed, client: httpx.Client, token: str, chats: set[int], *,
-             now_utc: datetime, report_time: str, every_hours: float) -> None:
+             now_utc: datetime, report_time: str, every_hours: float, posts: Posts | None = None) -> None:
+    if posts is not None:
+        try:
+            run_posts(posts, client, token, chats, now_utc=now_utc)
+        except Exception:
+            log.exception('posts round failed')
     failed: list[str] = []
     now_kyiv = now_utc.astimezone(KYIV)
     sending = report_due(now_kyiv, report_time, feed.get_meta('last_report_day'))
@@ -80,7 +104,7 @@ def main() -> None:
     if not token:
         raise SystemExit('TELEGRAM_BOT_TOKEN is not set')
     db = os.environ.get('DB_PATH', '/data/ideas.db')
-    store, feed = Store(db), Feed(db)
+    store, feed, posts = Store(db), Feed(db), Posts(db)
     chats = owner_chats()
     report_time = os.environ.get('REPORT_TIME', '09:00')
     every = float(os.environ.get('CHECK_HOURS', '3'))
@@ -88,7 +112,7 @@ def main() -> None:
         while True:
             try:
                 run_once(store, feed, client, token, chats, now_utc=datetime.now(timezone.utc),
-                         report_time=report_time, every_hours=every)
+                         report_time=report_time, every_hours=every, posts=posts)
             except Exception:
                 log.exception('worker round failed')
             time.sleep(60)

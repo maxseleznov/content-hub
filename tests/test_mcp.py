@@ -58,7 +58,9 @@ def test_bearer_token_lists_tools_and_searches(server):
     tools, result = asyncio.run(call(f'{base}/mcp', {'Authorization': f'Bearer {TOKEN}'},
                                      'search_ideas', {'query': 'аліментів'}))
     assert tools == {'search_ideas', 'recent_ideas', 'get_idea', 'add_idea', 'update_idea',
-                     'search_news', 'list_sources', 'add_source'}
+                     'search_news', 'list_sources', 'add_source',
+                     'draft_post', 'update_draft', 'list_posts', 'get_post'}
+    assert not {'publish', 'publish_post', 'schedule_post'} & tools  # only Max publishes
     assert not result.isError
     assert 'військового' in result.content[0].text
 
@@ -124,3 +126,17 @@ def test_no_stream_is_offered(server, method):
     base, _ = server
     r = httpx.request(method, f'{base}/{TOKEN}/mcp', headers=ACCEPT, timeout=5)
     assert r.status_code == 405
+
+
+def test_claude_writes_a_draft_but_cannot_publish(server):
+    base, store = server
+    _, made = asyncio.run(call(f'{base}/{TOKEN}/mcp', {}, 'draft_post',
+                               {'text': 'Допис про розлучення через Дію', 'suggested_at': '2030-01-01T09:00:00+02:00'}))
+    assert not made.isError
+    from hub.posts import Posts
+    posts = Posts(store.path)
+    post = posts.list()[0]
+    assert post.status == 'чернетка' and post.source == 'claude' and post.card_state == 'new'
+    assert post.suggested_at == '2030-01-01T07:00:00+00:00'
+    _, changed = asyncio.run(call(f'{base}/{TOKEN}/mcp', {}, 'update_draft', {'post_id': post.id, 'text': 'Новий текст'}))
+    assert not changed.isError and posts.get(post.id).text == 'Новий текст'
