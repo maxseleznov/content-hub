@@ -1,0 +1,105 @@
+"""The MCP server as Claude sees it: a real MCP client over HTTP, through the token gate."""
+
+import asyncio
+import socket
+import threading
+import time
+
+import httpx
+import pytest
+import uvicorn
+from mcp import ClientSession
+from mcp.client.streamable_http import streamablehttp_client
+
+from hub.mcp_server import http_app
+from hub.store import Store
+
+TOKEN = 'test-token-0123456789abcdefXYZ'
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        return s.getsockname()[1]
+
+
+@pytest.fixture(scope='module')
+def server(tmp_path_factory):
+    store = Store(tmp_path_factory.mktemp('db') / 'ideas.db')
+    store.add('Допис про аліменти з військового #зсу')
+    store.add('Стаття про розлучення через Дію #блог')
+    port = free_port()
+    config = uvicorn.Config(http_app(store, TOKEN, port=port, public_hosts=['ideas.example.com']),
+                            host='127.0.0.1', port=port, log_level='warning')
+    srv = uvicorn.Server(config)
+    thread = threading.Thread(target=srv.run, daemon=True)
+    thread.start()
+    for _ in range(100):
+        if srv.started:
+            break
+        time.sleep(0.05)
+    yield f'http://127.0.0.1:{port}', store
+    srv.should_exit = True
+    thread.join(5)
+    store.close()
+
+
+async def call(url, headers, tool, args):
+    async with streamablehttp_client(url, headers=headers) as (read, write, _):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            tools = {t.name for t in (await session.list_tools()).tools}
+            result = await session.call_tool(tool, args)
+            return tools, result
+
+
+def test_bearer_token_lists_tools_and_searches(server):
+    base, _ = server
+    tools, result = asyncio.run(call(f'{base}/mcp', {'Authorization': f'Bearer {TOKEN}'},
+                                     'search_ideas', {'query': 'аліментів'}))
+    assert tools == {'search_ideas', 'recent_ideas', 'get_idea', 'add_idea', 'update_idea'}
+    assert not result.isError
+    assert 'військового' in result.content[0].text
+
+
+def test_token_in_path_works_too(server):
+    base, _ = server
+    _, result = asyncio.run(call(f'{base}/{TOKEN}/mcp', {}, 'recent_ideas', {'limit': 1}))
+    assert 'Дію' in result.content[0].text
+
+
+def test_add_and_update_through_claude(server):
+    base, store = server
+    _, added = asyncio.run(call(f'{base}/{TOKEN}/mcp', {}, 'add_idea', {'text': 'Нова ідея від Claude #тест'}))
+    assert not added.isError
+    idea = store.search('нова ідея')[0]
+    assert idea.source == 'claude' and idea.tags == ['тест']
+    _, updated = asyncio.run(call(f'{base}/{TOKEN}/mcp', {}, 'update_idea', {'idea_id': idea.id, 'status': 'в роботі'}))
+    assert not updated.isError
+    assert store.get(idea.id).status == 'в роботі'
+
+
+def test_bad_status_is_an_error_not_a_crash(server):
+    base, _ = server
+    _, result = asyncio.run(call(f'{base}/{TOKEN}/mcp', {}, 'update_idea', {'idea_id': 1, 'status': 'готово'}))
+    assert result.isError
+
+
+@pytest.mark.parametrize('path,headers', [
+    ('/mcp', {}),
+    ('/mcp', {'Authorization': 'Bearer wrong-token-wrong-token-wrong'}),
+    ('/wrong-token-0123456789abcdefXYZ/mcp', {}),
+    (f'/{TOKEN}x/mcp', {}),
+])
+def test_without_the_secret_nothing_is_there(server, path, headers):
+    base, _ = server
+    r = httpx.post(base + path, headers={**headers, 'Accept': 'application/json, text/event-stream'},
+                   json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'})
+    assert r.status_code == 404
+
+
+def test_unknown_host_is_refused(server):
+    base, _ = server
+    r = httpx.post(f'{base}/{TOKEN}/mcp', headers={'Host': 'evil.example.com', 'Accept': 'application/json, text/event-stream'},
+                   json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'})
+    assert r.status_code in (400, 421)

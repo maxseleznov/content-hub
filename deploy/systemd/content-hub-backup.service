@@ -1,0 +1,6 @@
+[Unit]
+Description=Content hub: daily copy of the ideas database
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/content-hub/app/deploy/backup.sh

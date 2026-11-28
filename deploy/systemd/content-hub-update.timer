@@ -1,0 +1,9 @@
+[Unit]
+Description=Content hub: check GitHub for new code every 2 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+
+[Install]
+WantedBy=timers.target

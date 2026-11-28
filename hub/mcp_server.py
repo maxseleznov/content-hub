@@ -1,0 +1,147 @@
+"""The ideas for Claude, over MCP.
+
+Two ways in:
+- over HTTP (the server): `python -m hub.mcp_server`, on 127.0.0.1:8765 inside the server, reached
+  from outside only through a Cloudflare tunnel. Every request must carry the secret MCP_TOKEN, either
+  as `Authorization: Bearer <token>` or as the first part of the path: https://<host>/<token>/mcp
+  (for clients that take only an address).
+- over stdio (a computer with the database file): `python -m hub.mcp_server --stdio`.
+
+Settings (environment): DB_PATH, MCP_TOKEN, MCP_HOST, MCP_PORT, MCP_PUBLIC_HOSTS (the tunnel's host names).
+"""
+
+from __future__ import annotations
+
+import hmac
+import logging
+import os
+import sys
+
+from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
+
+from .store import STATUSES, Store
+
+log = logging.getLogger('hub.mcp')
+
+INSTRUCTIONS = (
+    "Max's ideas: short notes he writes to his Telegram bot (in Ukrainian) about posts, articles, "
+    'his legal services and other plans. Search matches word beginnings, so Ukrainian word endings '
+    'mostly do not matter; for a broad question try a few short searches with different words. '
+    'Times are UTC ISO 8601; Max lives in Kyiv. Statuses: ' + ', '.join(STATUSES) + '. '
+    'Change an idea only when Max asks for it.'
+)
+
+
+def make_server(store: Store, *, host: str = '127.0.0.1', port: int = 8765,
+                public_hosts: list[str] | None = None) -> FastMCP:
+    allowed = [f'127.0.0.1:{port}', f'localhost:{port}', '127.0.0.1', 'localhost'] + list(public_hosts or [])
+    server = FastMCP(
+        'ideas',
+        instructions=INSTRUCTIONS,
+        host=host,
+        port=port,
+        stateless_http=True,
+        json_response=True,
+        transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=allowed,
+            allowed_origins=[f'https://{h}' for h in (public_hosts or [])],
+        ),
+    )
+
+    @server.tool()
+    def search_ideas(query: str = '', tag: str = '', status: str = '', since: str = '', until: str = '',
+                     limit: int = 20) -> list[dict]:
+        """Find ideas, newest first.
+
+        query: words that must all occur (word beginnings match, case does not matter); empty lists by the filters alone.
+        tag: one tag without or with #. status: one of нова, в роботі, зроблено, відкладено.
+        since / until: ISO dates or times (UTC), e.g. 2026-11-28. limit: up to 200.
+        """
+        return [i.as_dict() for i in store.search(
+            query, tag=tag or None, status=status or None, since=since or None, until=until or None, limit=limit)]
+
+    @server.tool()
+    def recent_ideas(limit: int = 10, status: str = '') -> list[dict]:
+        """The latest ideas, newest first; status narrows them to one status."""
+        return [i.as_dict() for i in store.recent(limit, status=status or None)]
+
+    @server.tool()
+    def get_idea(idea_id: int) -> dict:
+        """One idea by its number."""
+        idea = store.get(idea_id)
+        if idea is None:
+            raise ValueError(f'No idea number {idea_id}')
+        return idea.as_dict()
+
+    @server.tool()
+    def add_idea(text: str, tags: list[str] | None = None) -> dict:
+        """Write down a new idea for Max (only when he asks). #words in the text become tags too."""
+        return store.add(text, tags=tags or [], source='claude').as_dict()
+
+    @server.tool()
+    def update_idea(idea_id: int, status: str = '', note: str | None = None,
+                    add_tags: list[str] | None = None, remove_tags: list[str] | None = None) -> dict:
+        """Change an idea's status, note or tags (only when Max asks). The text itself stays his.
+
+        status: нова, в роботі, зроблено or відкладено; empty keeps it. note: replaces the note; leave it out to keep it.
+        """
+        return store.update(idea_id, status=status or None, note=note,
+                            add_tags=add_tags or [], remove_tags=remove_tags or []).as_dict()
+
+    return server
+
+
+class TokenGate:
+    """Lets a request through only with the secret: a Bearer header, or the secret as the first path part.
+
+    A path like /<token>/mcp reaches the MCP app as /mcp. Anything else gets 404, so a stranger
+    can't tell that the address serves anything.
+    """
+
+    def __init__(self, app, token: str):
+        if len(token) < 24:
+            raise SystemExit('MCP_TOKEN must be at least 24 characters')
+        self.app = app
+        self.token = token
+        self.prefix = f'/{token}'
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] != 'http':
+            return await self.app(scope, receive, send)
+        path = scope.get('path', '')
+        headers = dict(scope.get('headers') or [])
+        auth = headers.get(b'authorization', b'').decode('latin-1')
+        if auth.startswith('Bearer ') and hmac.compare_digest(auth[7:].strip(), self.token):
+            return await self.app(scope, receive, send)
+        if path == self.prefix or path.startswith(self.prefix + '/'):
+            inner = path[len(self.prefix):] or '/'
+            scope = dict(scope, path=inner, raw_path=inner.encode())
+            return await self.app(scope, receive, send)
+        await send({'type': 'http.response.start', 'status': 404, 'headers': [(b'content-type', b'text/plain')]})
+        await send({'type': 'http.response.body', 'body': b'Not found'})
+
+
+def http_app(store: Store, token: str, *, port: int = 8765, public_hosts: list[str] | None = None):
+    server = make_server(store, port=port, public_hosts=public_hosts)
+    return TokenGate(server.streamable_http_app(), token)
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(name)s %(levelname)s %(message)s', stream=sys.stderr)
+    store = Store(os.environ.get('DB_PATH', '/data/ideas.db'))
+    if '--stdio' in sys.argv:
+        make_server(store).run('stdio')
+        return
+    import uvicorn
+
+    token = os.environ.get('MCP_TOKEN', '').strip()
+    port = int(os.environ.get('MCP_PORT', '8765'))
+    hosts = [h.strip() for h in os.environ.get('MCP_PUBLIC_HOSTS', '').split(',') if h.strip()]
+    uvicorn.run(http_app(store, token, port=port, public_hosts=hosts),
+                host=os.environ.get('MCP_HOST', '0.0.0.0'), port=port, access_log=False)
+
+
+if __name__ == '__main__':
+    main()

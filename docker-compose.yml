@@ -1,0 +1,41 @@
+# Two programs from one image, sharing the ideas database in ./data.
+# Secrets come from .env next to this file (written once by deploy/setup.sh, readable by root only).
+# Nothing listens on the internet: the bot asks Telegram itself, and Claude's door (MCP) is open
+# only on 127.0.0.1 of this server, for the Cloudflare tunnel.
+
+x-common: &common
+  build: .
+  image: content-hub:local
+  restart: unless-stopped
+  env_file: .env
+  environment:
+    DB_PATH: /data/ideas.db
+  volumes:
+    - ./data:/data
+  read_only: true
+  tmpfs:
+    - /tmp
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  logging:
+    driver: json-file
+    options:
+      max-size: 5m
+      max-file: '3'
+
+services:
+  bot:
+    <<: *common
+    command: ["python", "-m", "hub.bot"]
+
+  mcp:
+    <<: *common
+    command: ["python", "-m", "hub.mcp_server"]
+    environment:
+      DB_PATH: /data/ideas.db
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: '8765'
+    ports:
+      - "127.0.0.1:8765:8765"

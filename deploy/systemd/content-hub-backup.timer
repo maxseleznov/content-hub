@@ -1,0 +1,9 @@
+[Unit]
+Description=Content hub: daily copy of the ideas database at 03:15 Kyiv time
+
+[Timer]
+OnCalendar=*-*-* 03:15:00 Europe/Kyiv
+Persistent=true
+
+[Install]
+WantedBy=timers.target
