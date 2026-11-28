@@ -98,8 +98,28 @@ def test_without_the_secret_nothing_is_there(server, path, headers):
     assert r.status_code == 404
 
 
-def test_unknown_host_is_refused(server):
+INIT = {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
+        'params': {'protocolVersion': '2025-06-18', 'capabilities': {}, 'clientInfo': {'name': 't', 'version': '1'}}}
+ACCEPT = {'Accept': 'application/json, text/event-stream'}
+
+
+def test_claude_connector_headers_are_served(server):
+    """Claude's connector comes with its own Origin and the tunnel's Host: both must pass."""
     base, _ = server
-    r = httpx.post(f'{base}/{TOKEN}/mcp', headers={'Host': 'evil.example.com', 'Accept': 'application/json, text/event-stream'},
-                   json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'})
-    assert r.status_code in (400, 421)
+    r = httpx.post(f'{base}/{TOKEN}/mcp', json=INIT,
+                   headers={**ACCEPT, 'Origin': 'https://claude.ai', 'Host': 'hub.seleznov-partners.com.ua'})
+    assert r.status_code == 200
+    assert r.json()['result']['serverInfo']['name'] == 'ideas'
+
+
+def test_trailing_slash_keeps_the_secret(server):
+    base, _ = server
+    r = httpx.post(f'{base}/{TOKEN}/mcp/', json=INIT, headers=ACCEPT, follow_redirects=False)
+    assert r.status_code == 200
+
+
+@pytest.mark.parametrize('method', ['GET', 'DELETE'])
+def test_no_stream_is_offered(server, method):
+    base, _ = server
+    r = httpx.request(method, f'{base}/{TOKEN}/mcp', headers=ACCEPT, timeout=5)
+    assert r.status_code == 405

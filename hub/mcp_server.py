@@ -35,7 +35,8 @@ INSTRUCTIONS = (
 
 def make_server(store: Store, *, host: str = '127.0.0.1', port: int = 8765,
                 public_hosts: list[str] | None = None) -> FastMCP:
-    allowed = [f'127.0.0.1:{port}', f'localhost:{port}', '127.0.0.1', 'localhost'] + list(public_hosts or [])
+    # No Host/Origin allow-list: it refused Claude's own connector (Origin https://claude.ai). The
+    # secret in TokenGate is what guards the door, and a DNS-rebinding page can't learn the secret.
     server = FastMCP(
         'ideas',
         instructions=INSTRUCTIONS,
@@ -43,11 +44,7 @@ def make_server(store: Store, *, host: str = '127.0.0.1', port: int = 8765,
         port=port,
         stateless_http=True,
         json_response=True,
-        transport_security=TransportSecuritySettings(
-            enable_dns_rebinding_protection=True,
-            allowed_hosts=allowed,
-            allowed_origins=[f'https://{h}' for h in (public_hosts or [])],
-        ),
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
 
     @server.tool()
@@ -111,16 +108,38 @@ class TokenGate:
         if scope['type'] != 'http':
             return await self.app(scope, receive, send)
         path = scope.get('path', '')
+        method = scope.get('method', '')
         headers = dict(scope.get('headers') or [])
         auth = headers.get(b'authorization', b'').decode('latin-1')
+        inner = None
         if auth.startswith('Bearer ') and hmac.compare_digest(auth[7:].strip(), self.token):
-            return await self.app(scope, receive, send)
-        if path == self.prefix or path.startswith(self.prefix + '/'):
+            inner = path
+        elif path == self.prefix or path.startswith(self.prefix + '/'):
             inner = path[len(self.prefix):] or '/'
-            scope = dict(scope, path=inner, raw_path=inner.encode())
-            return await self.app(scope, receive, send)
-        await send({'type': 'http.response.start', 'status': 404, 'headers': [(b'content-type', b'text/plain')]})
-        await send({'type': 'http.response.body', 'body': b'Not found'})
+        if inner is None:
+            log.info('%s %s -> 404 (no secret)', method, path[:40])
+            return await self._plain(send, 404, b'Not found')
+        # «/mcp/» would be redirected to «/mcp» without the secret in it, and so end in 404
+        if len(inner) > 1:
+            inner = inner.rstrip('/')
+        # This server keeps no stream open for the client (stateless): only POST is served on /mcp
+        if inner == '/mcp' and method in ('GET', 'HEAD', 'DELETE'):
+            log.info('%s <secret>%s -> 405', method, inner)
+            return await self._plain(send, 405, b'Method not allowed', [(b'allow', b'POST')])
+        scope = dict(scope, path=inner, raw_path=inner.encode())
+
+        async def logged_send(message):
+            if message['type'] == 'http.response.start':
+                log.info('%s <secret>%s -> %s', method, inner, message['status'])
+            await send(message)
+
+        return await self.app(scope, receive, logged_send)
+
+    @staticmethod
+    async def _plain(send, status: int, body: bytes, extra: list | None = None):
+        await send({'type': 'http.response.start', 'status': status,
+                    'headers': [(b'content-type', b'text/plain')] + (extra or [])})
+        await send({'type': 'http.response.body', 'body': body})
 
 
 def http_app(store: Store, token: str, *, port: int = 8765, public_hosts: list[str] | None = None):
